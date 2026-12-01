@@ -6,8 +6,6 @@
  */
 export function createAssemblyScene(root: HTMLElement) {
   const canvas = root.querySelector('canvas')!;
-  const newButton = root.querySelector<HTMLButtonElement>('[data-assembly-new]');
-  const hint = root.querySelector<HTMLElement>('[data-assembly-hint]');
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
   const c = ctx;
@@ -59,6 +57,22 @@ export function createAssemblyScene(root: HTMLElement) {
   const animate = () => !reducedMotion.matches;
 
   // ---------- geometry ----------
+  const shapes = ['sweep', 'ring', 'arch', 'wave'] as const;
+  type Shape = typeof shapes[number];
+  let shape: Shape = 'sweep';
+  let remainingShapes: Shape[] = shapes.slice(1);
+  let bandWidth = 0.26, bandFraction = 0.8, mirrored = false;
+
+  function nextPattern() {
+    if (!remainingShapes.length) remainingShapes = [...shapes];
+    const choices = remainingShapes.filter((candidate) => candidate !== shape);
+    shape = choices[UI(0, choices.length - 1)];
+    remainingShapes.splice(remainingShapes.indexOf(shape), 1);
+    bandWidth = U(0.15, 0.37);
+    bandFraction = U(0.72, 0.9);
+    mirrored = rand() < 0.5;
+  }
+
   const bez = (p: number[][], t: number) => {
     const u = 1 - t;
     return [0, 1].map((k) => u * u * u * p[0][k] + 3 * u * u * t * p[1][k] + 3 * u * t * t * p[2][k] + t * t * t * p[3][k]);
@@ -70,11 +84,23 @@ export function createAssemblyScene(root: HTMLElement) {
     const ctrl = tall
       ? [[0.88, -0.08], [0.12 + j(), 0.3 + j()], [0.95 + j(), 0.66 + j()], [0.28, 1.08]]
       : [[-0.06, 0.25 + j()], [0.3 + j(), 1.15 + j()], [0.68 + j(), -0.2 + j()], [1.06, 0.7 + j()]];
-    const p = ctrl.map(([x, y]) => [rx0 + x * rw, ry0 + y * rh]);
+    const phase = U(-0.45, 0.45), amplitude = U(0.24, 0.38);
+    function pointAt(t: number) {
+      if (shape === 'sweep') return bez(ctrl, t);
+      if (shape === 'ring') {
+        const angle = TAU * t;
+        return [0.54 + 0.34 * Math.cos(angle), 0.47 + amplitude * Math.sin(angle)];
+      }
+      const across = shape === 'arch'
+        ? 0.16 + 0.66 * Math.sin(Math.PI * t)
+        : 0.5 + amplitude * Math.sin(TAU * 1.5 * t + phase);
+      return tall ? [across, t] : [t, across];
+    }
     curve = [];
     let len = 0, prev: number[] | null = null;
     for (let i = 0; i <= 500; i++) {
-      const q = bez(p, i / 500);
+      const [x, y] = pointAt(i / 500);
+      const q = [rx0 + (mirrored && tall ? 1 - x : x) * rw, ry0 + (mirrored && !tall ? 1 - y : y) * rh];
       if (prev) len += Math.hypot(q[0] - prev[0], q[1] - prev[1]);
       curve.push({ x: q[0], y: q[1], l: len, nx: 0, ny: 0, s: 0 });
       prev = q;
@@ -108,7 +134,7 @@ export function createAssemblyScene(root: HTMLElement) {
     const target = Math.round(clamp(area / 1000, 260, 1000));
     const unit = Math.sqrt(area) / 900;
     const rMean = clamp(4.8 * unit, 3, 6.5);
-    const thick = Math.min(rw, rh) * 0.26;
+    const thick = Math.min(rw, rh) * bandWidth;
     const gap = rMean * 1.0;
     const gridSize = rMean * 4.5, gw = Math.ceil(W / gridSize) + 2, gh = Math.ceil(H / gridSize) + 2;
     const grid: number[][] = Array.from({ length: gw * gh }, () => []);
@@ -125,7 +151,7 @@ export function createAssemblyScene(root: HTMLElement) {
     const put = (p: P) => { pts.push(p); grid[(Math.floor(p.y / gridSize) + 1) * gw + Math.floor(p.x / gridSize) + 1]?.push(pts.length - 1); };
     const inside = (x: number, y: number) => x > rx0 - 20 && x < rx0 + rw + 10 && y > ry0 - 10 && y < ry0 + rh + 10 && x > 0 && y > 0 && x < W && y < H;
 
-    const bandTarget = Math.round(target * 0.8);
+    const bandTarget = Math.round(target * bandFraction);
     let tries = 0;
     while (pts.length < bandTarget && tries++ < bandTarget * 40) {
       const s = rand(), cp = curveAt(s);
@@ -347,18 +373,19 @@ export function createAssemblyScene(root: HTMLElement) {
     return edges;
   }
 
-  function spawnAssembly(forced?: { x: number; y: number }) {
-    const free = freeIdx();
-    if (free.length < 30) return;
-    const kind = forced ? 'small' : pickKind();
+  function spawnAssembly(stimulated?: number[]) {
+    const free = stimulated ? stimulated.filter((i) => ASM[i] < 0) : freeIdx();
+    if (free.length < (stimulated ? 2 : 30)) return;
+    const kind = stimulated ? 'small' : pickKind();
     const pickCenter = () => free[UI(0, free.length - 1)];
     const span = Math.min(rw, rh);
     let members: number[] = [], wave = 0;
 
-    if (kind === 'small') {
+    if (stimulated) {
+      members = free;
+    } else if (kind === 'small') {
       const cc = pickCenter();
-      const cx = forced ? forced.x : X[cc], cy = forced ? forced.y : Y[cc];
-      members = localCluster(free, cx, cy, forced ? UI(10, 26) : UI(3, 16), U(0.05, 0.45));
+      members = localCluster(free, X[cc], Y[cc], UI(3, 16), U(0.05, 0.45));
     } else if (kind === 'distributed') {
       const k = UI(2, 4), centers: number[] = [];
       for (let guard = 0; centers.length < k && guard < 200; guard++) {
@@ -391,10 +418,10 @@ export function createAssemblyScene(root: HTMLElement) {
 
     const a: Assembly = {
       id: nextId++, kind, members, edges: buildEdges(members, kind === 'distributed'),
-      omega: TAU * U(0.3, 0.85), phase: U(0, TAU), t: 0,
-      rise: forced ? U(1.5, 3) : U(2.5, 8) * (kind === 'large' ? 1.4 : 1),
+      omega: TAU * U(0.3, 0.85), phase: stimulated ? 0 : U(0, TAU), t: 0,
+      rise: stimulated ? 0 : U(2.5, 8) * (kind === 'large' ? 1.4 : 1),
       hold: kind === 'small' ? U(2, 9) : U(3, 14),
-      fall: U(2.5, 8), peak: forced ? 1 : U(0.65, 1), k: 0, wave,
+      fall: U(2.5, 8), peak: stimulated ? 1 : U(0.65, 1), k: stimulated ? 1 : 0, wave,
     };
     for (const i of members) ASM[i] = a.id;
     assemblies.push(a);
@@ -532,23 +559,46 @@ export function createAssemblyScene(root: HTMLElement) {
   const requestDraw = () => { if (frame === undefined && visible && !document.hidden) frame = requestAnimationFrame(tick); };
 
   const rebuild = () => { generate(); warm(8); requestDraw(); };
-  const revealButton = () => {
-    if (!newButton || !newButton.hidden) return;
-    newButton.hidden = false;
-    if (hint) hint.hidden = true;
-  };
+  function fireAt(x: number, y: number) {
+    const radius = clamp(Math.min(rw, rh) * 0.12, 42, 90);
+    const nearby: number[] = [];
+    for (let i = 0; i < N; i++) {
+      if (Math.hypot(X[i] - x, Y[i] - y) <= radius) nearby.push(i);
+    }
+    if (!nearby.length) return;
+
+    // For reduced motion, paint a single response against the resting image.
+    const resting = reducedMotion.matches ? F.slice() : undefined;
+    for (const i of nearby) {
+      F[i] = Math.max(F[i], 0.9);
+      if (!resting) {
+        CA[i] = Math.max(CA[i], 3 * AMP[i]);
+        THETA[i] = 0;
+      }
+    }
+    if (!resting) spawnAssembly(nearby);
+    draw();
+    if (resting) F.set(resting);
+  }
 
   canvas.addEventListener('click', (event) => {
     const rect = canvas.getBoundingClientRect();
-    if (animate()) spawnAssembly({ x: event.clientX - rect.left, y: event.clientY - rect.top });
-    revealButton();
-    requestDraw();
+    fireAt((event.clientX - rect.left) * W / rect.width, (event.clientY - rect.top) * H / rect.height);
   });
   canvas.addEventListener('keydown', (event) => {
-    if (event.key === 'Enter') { spawnAssembly({ x: rx0 + rw * U(0.3, 0.7), y: ry0 + rh * U(0.3, 0.7) }); revealButton(); requestDraw(); }
-    else if ((event.key === 'n' || event.key === 'N') && newButton && !newButton.hidden) rebuild();
+    if (event.key.toLowerCase() === 'n' && !event.metaKey && !event.ctrlKey && !event.altKey) {
+      if (!event.repeat) {
+        nextPattern();
+        rebuild();
+      }
+      return;
+    }
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    event.preventDefault();
+    if (event.repeat || !N) return;
+    const i = UI(0, N - 1);
+    fireAt(X[i], Y[i]);
   });
-  newButton?.addEventListener('click', rebuild);
 
   reducedMotion.addEventListener('change', () => { lastTime = 0; requestDraw(); });
   document.addEventListener('visibilitychange', () => { lastTime = 0; requestDraw(); });
